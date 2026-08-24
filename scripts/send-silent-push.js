@@ -8,6 +8,11 @@
  * Usage:
  *   node scripts/send-silent-push.js <deviceToken> [key1=value1 key2=value2 ...]
  *
+ * Pass scenario=<key> to tag which test-matrix cell this run covers -- the
+ * app's Scenario Matrix reads this to show latency per case. Canonical keys
+ * (see src/silentPush/scenarios.ts): foreground, background-unlocked,
+ * background-locked, killed-unlocked, killed-locked.
+ *
  * Env vars:
  *   FIREBASE_SERVICE_ACCOUNT  path to the service-account JSON
  *                             (default: ./firebase-service-account.json)

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
+  AppState,
   FlatList,
   Pressable,
   StyleSheet,
@@ -14,26 +15,80 @@ import {
   requestNotificationPermission,
 } from './messagingService';
 import { clearLogs, getLogs, type PushLogEntry } from './pushLogStore';
+import {
+  commandForScenario,
+  latencyMs,
+  latestByScenario,
+  SCENARIOS,
+  type ScenarioKey,
+} from './scenarios';
 
-function Button({
-  label,
-  onPress,
+function ScenarioMatrix({
+  token,
+  logs,
 }: {
-  label: string;
-  onPress: () => void;
+  token: string;
+  logs: PushLogEntry[];
 }) {
+  const latest = latestByScenario(logs);
+
+  const showCommand = (key: ScenarioKey, label: string) => {
+    if (!token) {
+      Alert.alert('No token yet', 'Grant notification permission first.');
+      return;
+    }
+    Alert.alert(label, commandForScenario(token, key));
+  };
+
   return (
-    <Pressable style={styles.button} onPress={onPress}>
-      <Text style={styles.buttonText}>{label}</Text>
-    </Pressable>
+    <View style={styles.section}>
+      <Text style={styles.label}>Scenario matrix</Text>
+      <Text style={styles.hint}>
+        Tap a row for the exact command to run for that case. Set up the
+        device state described, run the command from your machine, then
+        check back here.
+      </Text>
+      {SCENARIOS.map(scenario => {
+        const result = latest[scenario.key];
+        const latency = result ? latencyMs(result) : null;
+        return (
+          <Pressable
+            key={scenario.key}
+            style={styles.scenarioRow}
+            onPress={() => showCommand(scenario.key, scenario.label)}
+          >
+            <View style={styles.scenarioText}>
+              <Text style={styles.scenarioLabel}>{scenario.label}</Text>
+              <Text style={styles.scenarioSetup}>{scenario.setup}</Text>
+            </View>
+            <Text
+              style={[
+                styles.scenarioResult,
+                result ? styles.scenarioReceived : styles.scenarioPending,
+              ]}
+            >
+              {result
+                ? `received via ${result.source}${
+                    latency !== null ? ` · ${latency}ms` : ''
+                  }`
+                : 'not tested yet'}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
 function LogItem({ item }: { item: PushLogEntry }) {
+  const latency = latencyMs(item);
+  const scenario = item.data?.scenario;
   return (
     <View style={styles.logItem}>
       <Text style={styles.logMeta}>
         {new Date(item.receivedAt).toLocaleTimeString()} · {item.source}
+        {scenario ? ` · ${scenario}` : ''}
+        {latency !== null ? ` · ${latency}ms` : ''}
       </Text>
       {item.notification ? (
         <Text style={styles.logNotification}>
@@ -58,13 +113,7 @@ export default function SilentPushScreen() {
     getLogs().then(setLogs);
   }, []);
 
-  useEffect(() => {
-    refreshLogs();
-    const unsubscribe = registerForegroundHandlers(setToken);
-    return unsubscribe;
-  }, [refreshLogs]);
-
-  const handleRequestPermission = async () => {
+  const requestAndFetchToken = useCallback(async () => {
     const granted = await requestNotificationPermission();
     setPermissionGranted(granted);
     if (granted) {
@@ -74,7 +123,32 @@ export default function SilentPushScreen() {
       // with scripts/send-silent-push.js.
       console.log('[SilentPush] FCM token:', fcmToken);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    refreshLogs();
+    requestAndFetchToken();
+    // Messages logged while this screen is already mounted (foreground
+    // arrival, or a background/killed one written before you switched back)
+    // don't otherwise touch this component's state -- writing to storage
+    // doesn't re-render anything by itself.
+    const unsubscribeMessages = registerForegroundHandlers(
+      setToken,
+      refreshLogs,
+    );
+    const appStateSubscription = AppState.addEventListener(
+      'change',
+      nextState => {
+        if (nextState === 'active') {
+          refreshLogs();
+        }
+      },
+    );
+    return () => {
+      unsubscribeMessages();
+      appStateSubscription.remove();
+    };
+  }, [refreshLogs, requestAndFetchToken]);
 
   const handleClearLogs = async () => {
     await clearLogs();
@@ -86,29 +160,34 @@ export default function SilentPushScreen() {
       <Text style={styles.heading}>Silent Push Tester</Text>
 
       <View style={styles.section}>
-        <Button
-          label="Request notification permission"
-          onPress={handleRequestPermission}
-        />
         <Text style={styles.status}>
           Permission:{' '}
-          {permissionGranted === null ? 'unknown' : permissionGranted ? 'granted' : 'denied'}
+          {permissionGranted === null
+            ? 'requesting…'
+            : permissionGranted
+              ? 'granted'
+              : 'denied'}
         </Text>
+        {permissionGranted === false ? (
+          <Pressable onPress={requestAndFetchToken}>
+            <Text style={styles.retry}>Retry</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       <View style={styles.section}>
         <Text style={styles.label}>FCM token</Text>
-        <Pressable
-          onPress={() => token && Alert.alert('FCM token', token)}
-        >
+        <Pressable onPress={() => token && Alert.alert('FCM token', token)}>
           <Text style={styles.token} numberOfLines={2}>
-            {token || '(request permission to fetch token)'}
+            {token || '(waiting on permission)'}
           </Text>
         </Pressable>
       </View>
 
+      <ScenarioMatrix token={token} logs={logs} />
+
       <View style={styles.logsHeader}>
-        <Text style={styles.label}>Received messages ({logs.length})</Text>
+        <Text style={styles.label}>Full log ({logs.length})</Text>
         <Pressable onPress={handleClearLogs}>
           <Text style={styles.clear}>Clear</Text>
         </Pressable>
@@ -122,8 +201,8 @@ export default function SilentPushScreen() {
         refreshing={false}
         ListEmptyComponent={
           <Text style={styles.empty}>
-            No messages yet. Send a data-only push to this device's FCM
-            token to see it logged here.
+            No messages yet. Tap a scenario above to get the command, set up
+            the device state, then run it.
           </Text>
         }
         contentContainerStyle={styles.listContent}
@@ -137,16 +216,10 @@ const styles = StyleSheet.create({
   heading: { fontSize: 20, fontWeight: '600', marginBottom: 12 },
   section: { marginBottom: 16 },
   label: { fontSize: 14, fontWeight: '600', marginBottom: 4 },
-  status: { marginTop: 6, color: '#555' },
+  hint: { fontSize: 12, color: '#888', marginBottom: 8 },
+  status: { color: '#555' },
+  retry: { color: '#1a73e8', fontWeight: '600', marginTop: 4 },
   token: { fontSize: 12, color: '#555' },
-  button: {
-    backgroundColor: '#1a73e8',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 8,
-    alignSelf: 'flex-start',
-  },
-  buttonText: { color: '#fff', fontWeight: '600' },
   logsHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -155,6 +228,23 @@ const styles = StyleSheet.create({
   },
   clear: { color: '#d93025', fontWeight: '600' },
   listContent: { paddingBottom: 24 },
+  scenarioRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 6,
+    gap: 8,
+  },
+  scenarioText: { flex: 1 },
+  scenarioLabel: { fontSize: 13, fontWeight: '600' },
+  scenarioSetup: { fontSize: 11, color: '#888', marginTop: 2 },
+  scenarioResult: { fontSize: 11, fontWeight: '600', textAlign: 'right' },
+  scenarioReceived: { color: '#188038' },
+  scenarioPending: { color: '#999' },
   logItem: {
     borderWidth: 1,
     borderColor: '#e0e0e0',
