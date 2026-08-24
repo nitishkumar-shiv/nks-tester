@@ -77,3 +77,4 @@ yarn-error.log
 # Firebase config (device/project specific, added locally)
 android/app/google-services.json
 ios/**/GoogleService-Info.plist
+firebase-service-account.json

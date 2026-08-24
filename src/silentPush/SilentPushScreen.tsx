@@ -3,11 +3,11 @@ import {
   Alert,
   FlatList,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   getFcmToken,
   registerForegroundHandlers,
@@ -68,7 +68,11 @@ export default function SilentPushScreen() {
     const granted = await requestNotificationPermission();
     setPermissionGranted(granted);
     if (granted) {
-      setToken(await getFcmToken());
+      const fcmToken = await getFcmToken();
+      setToken(fcmToken);
+      // Printed so it can be copied straight out of the Metro logs for use
+      // with scripts/send-silent-push.js.
+      console.log('[SilentPush] FCM token:', fcmToken);
     }
   };
 
