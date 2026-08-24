@@ -117,3 +117,6 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+// Reads android/app/google-services.json to configure the Firebase Android SDK.
+apply plugin: "com.google.gms.google-services"
